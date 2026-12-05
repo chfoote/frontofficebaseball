@@ -82,7 +82,7 @@ function batterSortValue(record: MlbStatRecord, key: BatterSortKey) {
   return Number(record.stats[key] ?? 0);
 }
 
-function SortHeader({ label, sortKey, activeKey, direction, onSort }: { label: string; sortKey: BatterSortKey; activeKey: BatterSortKey; direction: "asc" | "desc"; onSort: (key: BatterSortKey) => void }) {
+function SortHeader({ label, sortKey, activeKey, direction, onSort }: { label: string; sortKey: BatterSortKey; activeKey: BatterSortKey | null; direction: "asc" | "desc"; onSort: (key: BatterSortKey) => void }) {
   return <th className="px-3 py-3 text-center font-semibold text-gray-700 dark:text-gray-200"><button type="button" onClick={() => onSort(sortKey)} className="inline-flex items-center gap-1 hover:text-brand-500">{label}<span className="text-[10px] text-gray-400">{activeKey === sortKey ? direction === "desc" ? "▼" : "▲" : "↕"}</span></button></th>;
 }
 
@@ -153,6 +153,8 @@ export default function BatterStats() {
   const [prospectOwners, setProspectOwners] = useState<Map<string, MlbProspectOwner>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [playerSearch, setPlayerSearch] = useState("");
+  const [salarySort, setSalarySort] = useState<"" | "asc" | "desc">("");
   const [teamFilter, setTeamFilter] = useState("all");
   const [positionFilter, setPositionFilter] = useState("all");
   const [showEligibility, setShowEligibility] = useState(false);
@@ -244,7 +246,10 @@ export default function BatterStats() {
 
   const promotionBenchmarks = useMemo(() => new Map([...positionalMedians].filter(([position]) => position !== "DH").map(([position, value]) => [position, Math.ceil(value)])), [positionalMedians]);
 
+  const normalizedSearch = playerSearch.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
   const filteredRecords = useMemo(() => records.filter((record) => {
+    if (normalizedSearch && !record.playerName.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().includes(normalizedSearch)) return false;
     if (targetsOnly && !targets.targets.some((target) => target.player_api_id === String(record.playerId))) return false;
     const season = record.playerId ? fantasySeasons.get(String(record.playerId)) : undefined;
     const prospect = findMlbProspectOwner(record, prospectOwners);
@@ -264,14 +269,24 @@ export default function BatterStats() {
     if (ageOutFilter === "90" && (ageOutDays === null || ageOutDays > 90)) return false;
     return true;
   }).sort((a, b) => {
+    if (salarySort) {
+      const aSalary = a.playerId ? fantasySeasons.get(String(a.playerId))?.salary : undefined;
+      const bSalary = b.playerId ? fantasySeasons.get(String(b.playerId))?.salary : undefined;
+      // Keep players without a contract salary last in either direction.
+      if (aSalary == null && bSalary != null) return 1;
+      if (aSalary != null && bSalary == null) return -1;
+      const comparison = (aSalary ?? 0) - (bSalary ?? 0);
+      return (salarySort === "asc" ? comparison : -comparison) || a.playerName.localeCompare(b.playerName);
+    }
     const aValue = sortKey === "position" ? (eligibility.positions.get(a.playerId || 0) || []).filter((position) => position !== "SP" && position !== "RP").join("/") : batterSortValue(a, sortKey);
     const bValue = sortKey === "position" ? (eligibility.positions.get(b.playerId || 0) || []).filter((position) => position !== "SP" && position !== "RP").join("/") : batterSortValue(b, sortKey);
     const comparison = typeof aValue === "string" ? aValue.localeCompare(String(bValue)) : aValue - Number(bValue);
     return sortDirection === "asc" ? comparison : -comparison;
-  }), [targetsOnly, targets.targets, records, fantasySeasons, prospectOwners, teamFilter, positionFilter, ownershipFilter, ageOutFilter, minimumAge, maximumAge, sortKey, sortDirection, eligibility.positions]);
+  }), [normalizedSearch, salarySort, targetsOnly, targets.targets, records, fantasySeasons, prospectOwners, teamFilter, positionFilter, ownershipFilter, ageOutFilter, minimumAge, maximumAge, sortKey, sortDirection, eligibility.positions]);
 
   function handleSort(key: BatterSortKey) {
-    if (key === sortKey) setSortDirection((current) => current === "desc" ? "asc" : "desc");
+    setSalarySort("");
+    if (key === sortKey && !salarySort) setSortDirection((current) => current === "desc" ? "asc" : "desc");
     else { setSortKey(key); setSortDirection("desc"); }
   }
 
@@ -300,6 +315,18 @@ export default function BatterStats() {
         {error && <p className="text-sm text-red-500">{error}</p>}
 
         {!loading && !error && <div className="mb-5 grid gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4 dark:border-gray-800 dark:bg-gray-900/60 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="text-xs font-semibold uppercase text-gray-500 sm:col-span-2 lg:col-span-3">
+            Search players
+            <input type="search" value={playerSearch} onChange={(event) => setPlayerSearch(event.target.value)} placeholder="Type a player's name…" className="mt-1.5 h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium normal-case text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white" />
+          </label>
+          <label className="text-xs font-semibold uppercase text-gray-500 sm:col-span-2">
+            Salary sort
+            <select value={salarySort} onChange={(event) => setSalarySort(event.target.value as "" | "asc" | "desc")} className="mt-1.5 h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium normal-case text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white">
+              <option value="">Off — use stat columns</option>
+              <option value="desc">Highest salary first</option>
+              <option value="asc">Lowest salary first</option>
+            </select>
+          </label>
           <label className="text-xs font-semibold uppercase text-gray-500">Fantasy Team<select value={teamFilter} onChange={(event) => setTeamFilter(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium normal-case text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white"><option value="all">All teams</option>{fantasyTeams.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
           <label className="text-xs font-semibold uppercase text-gray-500">Eligible Position<select value={positionFilter} onChange={(event) => setPositionFilter(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium normal-case text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white"><option value="all">All positions</option>{positions.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
           <label className="text-xs font-semibold uppercase text-gray-500">Ownership<select value={ownershipFilter} onChange={(event) => setOwnershipFilter(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium normal-case text-gray-800 dark:border-gray-700 dark:bg-gray-900 dark:text-white"><option value="all">All players</option><option value="owned">Owned</option><option value="prospect">Prospects only</option><option value="unowned">Unowned</option></select></label>
@@ -313,11 +340,11 @@ export default function BatterStats() {
             <table className="min-w-full divide-y divide-gray-200 text-left text-sm dark:divide-gray-800">
               <thead className="bg-gray-50 dark:bg-white/[0.03]">
                 <tr>
-                  <SortHeader label="PLAYER" sortKey="player" activeKey={sortKey} direction={sortDirection} onSort={handleSort} />
+                  <SortHeader label="PLAYER" sortKey="player" activeKey={salarySort ? null : sortKey} direction={sortDirection} onSort={handleSort} />
                   <th className="px-3 py-3 text-center font-semibold text-gray-700 dark:text-gray-200" title="Main position">POS</th>
-                  {showEligibility && <SortHeader label="ELIGIBILITY" sortKey="position" activeKey={sortKey} direction={sortDirection} onSort={handleSort} />}
-                  <SortHeader label="AGE" sortKey="age" activeKey={sortKey} direction={sortDirection} onSort={handleSort} />
-                  {([['G','gamesPlayed'],['AB','atBats'],['R','runs'],['H','hits'],['2B','doubles'],['3B','triples'],['HR','homeRuns'],['RBI','rbi'],['BB','baseOnBalls'],['SO','strikeOuts'],['SB','stolenBases'],['CS','caughtStealing'],['SCORE','score'],['PPG (162 G)','ppg']] as [string, BatterSortKey][]).map(([label, key]) => <SortHeader key={key} label={label} sortKey={key} activeKey={sortKey} direction={sortDirection} onSort={handleSort} />)}
+                  {showEligibility && <SortHeader label="ELIGIBILITY" sortKey="position" activeKey={salarySort ? null : sortKey} direction={sortDirection} onSort={handleSort} />}
+                  <SortHeader label="AGE" sortKey="age" activeKey={salarySort ? null : sortKey} direction={sortDirection} onSort={handleSort} />
+                  {([['G','gamesPlayed'],['AB','atBats'],['R','runs'],['H','hits'],['2B','doubles'],['3B','triples'],['HR','homeRuns'],['RBI','rbi'],['BB','baseOnBalls'],['SO','strikeOuts'],['SB','stolenBases'],['CS','caughtStealing'],['SCORE','score'],['PPG (162 G)','ppg']] as [string, BatterSortKey][]).map(([label, key]) => <SortHeader key={key} label={label} sortKey={key} activeKey={salarySort ? null : sortKey} direction={sortDirection} onSort={handleSort} />)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
